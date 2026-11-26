@@ -1,7 +1,9 @@
 import { X } from 'lucide-react';
 import type { PlayerTask } from '../../shared/types';
 import { AsteroidsTask } from './AsteroidsTask';
+import { BioScanTask } from './BioScanTask';
 import { DownloadTask } from './DownloadTask';
+import { EjectTrashTask } from './EjectTrashTask';
 import { FuelTask } from './FuelTask';
 import { ReactorSimonTask } from './ReactorSimonTask';
 import { SwipeCardTask } from './SwipeCardTask';
@@ -47,6 +49,8 @@ export function TaskModal({ task, onComplete, onClose }: TaskModalProps) {
         {task.kind === 'ASTEROIDS' && <AsteroidsTask onComplete={handleDone} />}
         {task.kind === 'REACTOR_SIMON' && <ReactorSimonTask onComplete={handleDone} />}
         {task.kind === 'FUEL' && <FuelTask onComplete={handleDone} />}
+        {task.kind === 'BIO_SCAN' && <BioScanTask onComplete={handleDone} />}
+        {task.kind === 'EJECT_TRASH' && <EjectTrashTask onComplete={handleDone} />}
       </div>
     </div>
   );

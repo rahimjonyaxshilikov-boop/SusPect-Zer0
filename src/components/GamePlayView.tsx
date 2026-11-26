@@ -28,6 +28,7 @@ import {
   resolveCircleRectCollision,
 } from '../shared/rules';
 import type { ClientMessage, PlayerState, PlayerTask, RoomPublicState } from '../shared/types';
+import { AdminRadarModal } from './AdminRadarModal';
 import { MinimapModal } from './MinimapModal';
 import { SabotageModal } from './SabotageModal';
 import { TaskModal } from './tasks/TaskModal';
@@ -89,6 +90,7 @@ export function GamePlayView({
   // UI Modal states
   const [activeTask, setActiveTask] = useState<PlayerTask | null>(null);
   const [showMap, setShowMap] = useState(false);
+  const [showAdmin, setShowAdmin] = useState(false);
   const [showSabotage, setShowSabotage] = useState(false);
   const [showVitals, setShowVitals] = useState(false);
   const [paused, setPaused] = useState(false);
@@ -104,6 +106,7 @@ export function GamePlayView({
     nearBodyId: string | null;
     nearMeetingButton: boolean;
     nearSecurity: boolean;
+    nearAdminTable: boolean;
     nearVentId: string | null;
     nearTeleporterId: string | null;
     killTargetId: string | null;
@@ -114,6 +117,7 @@ export function GamePlayView({
     nearBodyId: null,
     nearMeetingButton: false,
     nearSecurity: false,
+    nearAdminTable: false,
     nearVentId: null,
     nearTeleporterId: null,
     killTargetId: null,
@@ -129,6 +133,7 @@ export function GamePlayView({
     if (state.phase !== 'PLAYING') {
       setActiveTask(null);
       setShowMap(false);
+      setShowAdmin(false);
       setShowSabotage(false);
       setShowVitals(false);
       setCamIndex(null);
@@ -179,6 +184,12 @@ export function GamePlayView({
       return;
     }
 
+    if (ctxSt.nearAdminTable && lp.alive) {
+      soundEngine.playClick();
+      setShowAdmin(true);
+      return;
+    }
+
     if (ctxSt.nearMeetingButton && lp.alive && !lp.emergencyUsed && !st.sabotage.active) {
       soundEngine.playClick();
       onSendRef.current({ type: 'CALL_MEETING' });
@@ -226,6 +237,7 @@ export function GamePlayView({
       if (k === 'escape' || k === 'p') {
         if (activeTask) setActiveTask(null);
         else if (showMap) setShowMap(false);
+        else if (showAdmin) setShowAdmin(false);
         else if (showSabotage) setShowSabotage(false);
         else if (showVitals) setShowVitals(false);
         else if (camIndexRef.current !== null) setCamIndex(null);
@@ -266,6 +278,7 @@ export function GamePlayView({
   }, [
     activeTask,
     showMap,
+    showAdmin,
     showSabotage,
     showVitals,
     handleUseAction,
@@ -296,6 +309,7 @@ export function GamePlayView({
     let lastTime = performance.now();
     let contextTick = 0;
     let prevBodiesCount = stateRef.current.bodies.length;
+    let prevSabotage = stateRef.current.sabotage.active;
 
     const loop = (now: number) => {
       const dt = Math.min(0.05, (now - lastTime) / 1000);
@@ -305,12 +319,20 @@ export function GamePlayView({
       const lp = localPlayerRef.current;
       const map = getMap(st.settings.mapId);
 
-      // Detect newly fallen body for particle burst
+      // Detect newly fallen body or fresh sabotage for particles & trauma shake
       if (st.bodies.length > prevBodiesCount) {
         const newest = st.bodies[st.bodies.length - 1];
-        if (newest) renderer.spawnBurst(newest.x, newest.y, '#ef4444', 20);
+        if (newest) {
+          renderer.spawnBurst(newest.x, newest.y, '#ef4444', 20);
+          renderer.triggerShake(0.65);
+        }
       }
       prevBodiesCount = st.bodies.length;
+
+      if (st.sabotage.active && st.sabotage.active !== prevSabotage) {
+        renderer.triggerShake(0.45);
+      }
+      prevSabotage = st.sabotage.active;
 
       // Local Movement Prediction (when playing, not in vent, not viewing cams, not paused)
       let vx = 0;
@@ -446,7 +468,8 @@ export function GamePlayView({
         localRenderPlayer,
         interpPosRef.current,
         camObj,
-        Date.now()
+        Date.now(),
+        dt
       );
 
       // Update UI context affordances at ~10Hz (avoids 60Hz React re-renders!)
@@ -479,6 +502,9 @@ export function GamePlayView({
           st.sabotage.active !== 'COMMS' &&
           distSq(px, py, map.securityTerminal.x, map.securityTerminal.y) <= 105 * 105;
 
+        const nearAdminTable =
+          lp.alive && distSq(px, py, map.adminTable.x, map.adminTable.y) <= 105 * 105;
+
         const nearVent =
           lp.alive && (lp.role === 'IMPOSTOR' || lp.role === 'ENGINEER')
             ? map.vents.find((v) => distSq(px, py, v.x, v.y) <= 95 * 95) || null
@@ -503,6 +529,7 @@ export function GamePlayView({
           nearBodyId: nearBody?.id || null,
           nearMeetingButton,
           nearSecurity,
+          nearAdminTable,
           nearVentId: nearVent?.id || null,
           nearTeleporterId: nearTeleporter?.id || null,
           killTargetId: killTarget?.id || null,
@@ -514,6 +541,7 @@ export function GamePlayView({
             prev.nearBodyId === nextCtx.nearBodyId &&
             prev.nearMeetingButton === nextCtx.nearMeetingButton &&
             prev.nearSecurity === nextCtx.nearSecurity &&
+            prev.nearAdminTable === nextCtx.nearAdminTable &&
             prev.nearVentId === nextCtx.nearVentId &&
             prev.nearTeleporterId === nextCtx.nearTeleporterId &&
             prev.killTargetId === nextCtx.killTargetId
@@ -564,6 +592,7 @@ export function GamePlayView({
       contextState.nearTask ||
       contextState.nearTeleporterId ||
       contextState.nearSecurity ||
+      contextState.nearAdminTable ||
       (contextState.nearMeetingButton && !localPlayer.emergencyUsed && !state.sabotage.active)
   );
 
@@ -575,6 +604,8 @@ export function GamePlayView({
     ? 'Warp'
     : contextState.nearSecurity
     ? 'Cams'
+    : contextState.nearAdminTable
+    ? 'Admin'
     : contextState.nearMeetingButton
     ? 'Meet'
     : 'Use';
@@ -880,6 +911,10 @@ export function GamePlayView({
           }}
           onClose={() => setShowMap(false)}
         />
+      )}
+
+      {showAdmin && (
+        <AdminRadarModal map={map} state={state} onClose={() => setShowAdmin(false)} />
       )}
 
       {showSabotage && (

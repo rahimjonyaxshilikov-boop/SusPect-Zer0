@@ -6,6 +6,9 @@ import {
   canPlayerKill,
   checkWinCondition,
   computeVisibilityPolygon,
+  getRoomPlayerCounts,
+  getVisionOccludingRects,
+  isDoorOpen,
   resolveCircleRectCollision,
   resolveKillAction,
   tallyVotes,
@@ -134,10 +137,70 @@ test('checkWinCondition detects crew task victory, impostor elimination, parity,
   assert.equal(checkWinCondition(crewTaskDone, true)?.winner, 'IMPOSTORS');
 });
 
-test('All 3 maps have clear spawn centers not inside solid walls', () => {
+test('Doors auto-open for nearby alive players and occlude vision when closed or locked', () => {
+  const map = MAPS.skeld;
+  const door = map.doors[0];
+  const doorCx = door.rect.x + door.rect.w * 0.5;
+  const doorCy = door.rect.y + door.rect.h * 0.5;
+  const now = 10_000;
+
+  const farPlayer = makePlayer({ id: 'far', x: doorCx + 500, y: doorCy + 500, alive: true });
+  assert.equal(isDoorOpen(door, {}, [farPlayer], now), false);
+
+  const nearPlayer = makePlayer({ id: 'near', x: doorCx, y: doorCy + 60, alive: true });
+  assert.equal(isDoorOpen(door, {}, [nearPlayer], now), true);
+
+  // Locked door stays shut even when player stands beside it
+  const lockedDoors = { [door.id]: now + 8000 };
+  assert.equal(isDoorOpen(door, lockedDoors, [nearPlayer], now), false);
+
+  const occludingClosed = getVisionOccludingRects(map, {}, [farPlayer], now);
+  const occludingOpen = getVisionOccludingRects(map, {}, [nearPlayer], now);
+  assert.equal(occludingClosed.length, map.walls.length + map.doors.length);
+  assert.ok(occludingOpen.length < occludingClosed.length);
+});
+
+test('getRoomPlayerCounts counts alive visible players inside each room', () => {
+  const map = MAPS.skeld;
+  const caf = map.rooms.find((r) => r.id === 'cafeteria')!;
+  const players = [
+    makePlayer({ id: 'p1', x: caf.x + 80, y: caf.y + 80, alive: true }),
+    makePlayer({ id: 'p2', x: caf.x + 120, y: caf.y + 120, alive: false }),
+    makePlayer({ id: 'p3', x: caf.x + 140, y: caf.y + 140, alive: true, inVentId: 'v_sk_caf' }),
+  ];
+  const counts = getRoomPlayerCounts(map, players);
+  const cafEntry = counts.find((c) => c.roomId === 'cafeteria');
+  assert.equal(cafEntry?.count, 1);
+});
+
+test('All 3 maps have clear spawns, interactive points, tasks, vents, and sabotage nodes with zero wall overlaps', () => {
   for (const map of Object.values(MAPS)) {
-    const resolved = resolveCircleRectCollision(map.spawnCenter.x, map.spawnCenter.y, 18, map.walls);
-    assert.equal(resolved.x, map.spawnCenter.x, `${map.id} spawnCenter X collides with wall`);
-    assert.equal(resolved.y, map.spawnCenter.y, `${map.id} spawnCenter Y collides with wall`);
+    assert.ok(map.doors.length >= 7, `${map.id} should have enclosed doorway doors`);
+    assert.ok(map.rooms.every((r) => r.w >= 160 && r.h >= 160), `${map.id} rooms must be navigable`);
+
+    const wallCheck = (label: string, pt: { x: number; y: number }, r = 18) => {
+      const resolved = resolveCircleRectCollision(pt.x, pt.y, r, map.walls);
+      assert.equal(resolved.x, pt.x, `${map.id} ${label} X (${pt.x}) overlaps a wall (pushed to ${resolved.x})`);
+      assert.equal(resolved.y, pt.y, `${map.id} ${label} Y (${pt.y}) overlaps a wall (pushed to ${resolved.y})`);
+    };
+
+    wallCheck('spawnCenter', map.spawnCenter, 18);
+    wallCheck('meetingButton', map.meetingButton, 18);
+    wallCheck('securityTerminal', map.securityTerminal, 18);
+    wallCheck('adminTable', map.adminTable, 18);
+
+    for (const task of map.tasks) {
+      wallCheck(`task:${task.id}`, task, 18);
+    }
+    for (const vent of map.vents) {
+      wallCheck(`vent:${vent.id}`, vent, 18);
+    }
+    for (const tp of map.teleporters) {
+      wallCheck(`teleporter:${tp.id}`, tp, 18);
+    }
+    for (const node of map.sabotageNodes) {
+      wallCheck(`sabotage:${node.id}`, node, 18);
+    }
   }
 });
+

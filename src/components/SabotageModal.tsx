@@ -90,7 +90,7 @@ export function SabotageModal({ state, onSend, onClose }: SabotageModalProps) {
           <div className="mb-2 text-xs font-semibold text-slate-300">
             Lock Bulkhead Doors (10s)
           </div>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid max-h-36 grid-cols-3 gap-2 overflow-y-auto pr-1">
             {map.doors.map((d) => {
               const locked = (state.doors[d.id] ?? 0) > now;
               return (

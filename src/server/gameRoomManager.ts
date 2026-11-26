@@ -700,17 +700,24 @@ export class GameRoomManager {
       cooldownRemaining: 10,
     };
 
+    const spawnSolids = getAllSolidRects(map, {}, 0);
     let idx = 0;
     for (const p of room.players.values()) {
       const angle = (idx / Math.max(1, room.players.size)) * Math.PI * 2;
+      const safePos = resolveCircleRectCollision(
+        map.spawnCenter.x + Math.cos(angle) * 85,
+        map.spawnCenter.y + Math.sin(angle) * 65,
+        PLAYER_RADIUS,
+        spawnSolids
+      );
       p.role = roles[p.id];
       p.alive = true;
       p.inVentId = null;
       p.emergencyUsed = false;
       p.hasVoted = false;
       p.killCooldownRemaining = p.role === 'IMPOSTOR' || p.role === 'SHERIFF' ? 12 : 0;
-      p.x = map.spawnCenter.x + Math.cos(angle) * 85;
-      p.y = map.spawnCenter.y + Math.sin(angle) * 65;
+      p.x = safePos.x;
+      p.y = safePos.y;
       p.vx = 0;
       p.vy = 0;
       p.vitalsPulse = 70 + Math.floor(Math.random() * 16);
@@ -792,13 +799,20 @@ export class GameRoomManager {
     room.bodies = room.bodies.map((b) => ({ ...b, reported: true }));
 
     const map = getMap(room.settings.mapId);
+    const spawnSolids = getAllSolidRects(map, {}, 0);
     let idx = 0;
     for (const p of room.players.values()) {
       const angle = (idx / Math.max(1, room.players.size)) * Math.PI * 2;
+      const safePos = resolveCircleRectCollision(
+        map.spawnCenter.x + Math.cos(angle) * 85,
+        map.spawnCenter.y + Math.sin(angle) * 65,
+        PLAYER_RADIUS,
+        spawnSolids
+      );
       p.inVentId = null;
       p.hasVoted = false;
-      p.x = map.spawnCenter.x + Math.cos(angle) * 85;
-      p.y = map.spawnCenter.y + Math.sin(angle) * 65;
+      p.x = safePos.x;
+      p.y = safePos.y;
       p.vx = 0;
       p.vy = 0;
       idx++;
@@ -1029,11 +1043,17 @@ export class GameRoomManager {
           ? resolveCircleRectCollision(nextX, nextY, PLAYER_RADIUS, rects)
           : { x: nextX, y: nextY };
 
-        // If stuck against wall, pick a new waypoint
-        if (distSq(bot.x, bot.y, resolved.x, resolved.y) < 1) {
-          const roomPick = map.rooms[Math.floor(Math.random() * map.rooms.length)];
-          ai.targetX = roomPick.x + roomPick.w * 0.5;
-          ai.targetY = roomPick.y + roomPick.h * 0.5;
+        // If stuck against enclosed wall, route through a doorway or pick a room center
+        if (distSq(bot.x, bot.y, resolved.x, resolved.y) < (speed * dt * 0.35) ** 2) {
+          if (map.doors.length > 0 && Math.random() < 0.6) {
+            const doorPick = map.doors[Math.floor(Math.random() * map.doors.length)];
+            ai.targetX = doorPick.rect.x + doorPick.rect.w * 0.5;
+            ai.targetY = doorPick.rect.y + doorPick.rect.h * 0.5;
+          } else {
+            const roomPick = map.rooms[Math.floor(Math.random() * map.rooms.length)];
+            ai.targetX = roomPick.x + roomPick.w * 0.5;
+            ai.targetY = roomPick.y + roomPick.h * 0.5;
+          }
         }
 
         bot.x = resolved.x;

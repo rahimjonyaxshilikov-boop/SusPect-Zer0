@@ -1,5 +1,9 @@
-import type { GameMap, Rect } from '../shared/maps';
-import { computeVisibilityPolygon, getAllSolidRects } from '../shared/rules';
+import type { GameMap, MapDoor, Rect } from '../shared/maps';
+import {
+  computeVisibilityPolygon,
+  getVisionOccludingRects,
+  isDoorOpen,
+} from '../shared/rules';
 import {
   PLAYER_COLORS,
   type DeadBody,
@@ -20,11 +24,28 @@ interface Particle {
   color: string;
 }
 
+interface Bootprint {
+  active: boolean;
+  x: number;
+  y: number;
+  angle: number;
+  life: number;
+  maxLife: number;
+  color: string;
+  side: number;
+}
+
 const POOL_SIZE = 180;
+const BOOTPRINT_POOL_SIZE = 96;
 
 export class GameCanvasRenderer {
   private particles: Particle[];
   private particleCursor = 0;
+  private bootprints: Bootprint[];
+  private bootprintCursor = 0;
+  private playerBootDist = new Map<string, number>();
+  private doorOpenProgress = new Map<string, number>();
+  private shakeTrauma = 0;
   private mapCacheCanvas: HTMLCanvasElement;
   private mapCacheCtx: CanvasRenderingContext2D;
   private cachedMapId: string | null = null;
@@ -50,6 +71,17 @@ export class GameCanvasRenderer {
       color: '#ffffff',
     }));
 
+    this.bootprints = Array.from({ length: BOOTPRINT_POOL_SIZE }, () => ({
+      active: false,
+      x: 0,
+      y: 0,
+      angle: 0,
+      life: 0,
+      maxLife: 1,
+      color: 'rgba(148, 163, 184, 0.3)',
+      side: 1,
+    }));
+
     this.mapCacheCanvas = document.createElement('canvas');
     const mCtx = this.mapCacheCanvas.getContext('2d');
     if (!mCtx) throw new Error('2D context unavailable');
@@ -61,6 +93,25 @@ export class GameCanvasRenderer {
       r: 0.7 + Math.random() * 1.6,
       a: 0.2 + Math.random() * 0.65,
     }));
+  }
+
+  public triggerShake(trauma = 0.65): void {
+    this.shakeTrauma = Math.min(1, this.shakeTrauma + trauma);
+  }
+
+  private spawnBootprint(x: number, y: number, angle: number, color: string, side: number): void {
+    const bp = this.bootprints[this.bootprintCursor];
+    this.bootprintCursor = (this.bootprintCursor + 1) % BOOTPRINT_POOL_SIZE;
+    const perpX = -Math.sin(angle) * 5 * side;
+    const perpY = Math.cos(angle) * 5 * side;
+    bp.active = true;
+    bp.x = x + perpX;
+    bp.y = y + 14 + perpY * 0.45;
+    bp.angle = angle;
+    bp.life = 2.6;
+    bp.maxLife = 2.6;
+    bp.color = color;
+    bp.side = side;
   }
 
   private ensureMapCache(map: GameMap): void {
@@ -170,6 +221,17 @@ export class GameCanvasRenderer {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
     }
+
+    for (let i = 0; i < BOOTPRINT_POOL_SIZE; i++) {
+      const bp = this.bootprints[i];
+      if (!bp.active) continue;
+      bp.life -= dt;
+      if (bp.life <= 0) bp.active = false;
+    }
+
+    if (this.shakeTrauma > 0) {
+      this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 1.9);
+    }
   }
 
   public render(
@@ -181,7 +243,8 @@ export class GameCanvasRenderer {
     localPlayer: PlayerState,
     interpolatedPositions: Map<string, { x: number; y: number; facing: number; distWalked: number }>,
     cameraOverride: { x: number; y: number; label: string } | null,
-    nowMs: number
+    nowMs: number,
+    dt = 0.016
   ): void {
     this.ensureMapCache(map);
 
@@ -192,8 +255,11 @@ export class GameCanvasRenderer {
     ctx.fillRect(0, 0, width, height);
 
     ctx.save();
-    const camX = Math.round(width / 2 - focusX);
-    const camY = Math.round(height / 2 - focusY);
+    const shakeMag = this.shakeTrauma * this.shakeTrauma * 14;
+    const shakeX = shakeMag > 0.2 ? Math.sin(nowMs * 0.09) * shakeMag : 0;
+    const shakeY = shakeMag > 0.2 ? Math.cos(nowMs * 0.11) * shakeMag : 0;
+    const camX = Math.round(width / 2 - focusX + shakeX);
+    const camY = Math.round(height / 2 - focusY + shakeY);
 
     // Subtle parallax starfield
     ctx.fillStyle = '#e2e8f0';
@@ -246,10 +312,41 @@ export class GameCanvasRenderer {
       }
     }
 
-    // Draw Doors (open or locked)
+    // Build live player positions list for door auto-open & visibility
+    const liveDoorPlayers = state.players.map((p) => {
+      if (p.id === localPlayer.id) return localPlayer;
+      const interp = interpolatedPositions.get(p.id);
+      return interp ? { ...p, x: interp.x, y: interp.y } : p;
+    });
+
+    // Draw Fading Bootprints on Floor
+    for (let i = 0; i < BOOTPRINT_POOL_SIZE; i++) {
+      const bp = this.bootprints[i];
+      if (!bp.active) continue;
+      ctx.save();
+      ctx.translate(bp.x, bp.y);
+      ctx.rotate(bp.angle);
+      ctx.globalAlpha = Math.max(0, (bp.life / bp.maxLife) * 0.42);
+      ctx.fillStyle = bp.color;
+      ctx.beginPath();
+      ctx.roundRect(-4, -2.5, 8, 5, 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+
+    // Draw Animated Bulkhead & Laser Doors
     for (const door of map.doors) {
       const lockedUntil = state.doors[door.id] ?? 0;
-      this.drawDoor(ctx, door.rect, lockedUntil > nowMs, map.id === 'cyber', nowMs);
+      const isLocked = lockedUntil > nowMs;
+      const openNow = isDoorOpen(door, state.doors, liveDoorPlayers, nowMs);
+      const targetProgress = openNow ? 1 : 0;
+      const curProgress = this.doorOpenProgress.get(door.id) ?? (openNow ? 1 : 0);
+      const rate = isLocked ? 18 : 9;
+      const nextProgress = curProgress + (targetProgress - curProgress) * Math.min(1, dt * rate);
+      this.doorOpenProgress.set(door.id, nextProgress);
+
+      this.drawDoor(ctx, door, nextProgress, isLocked, map.id === 'cyber', nowMs);
     }
 
     // Draw Dead Bodies
@@ -257,7 +354,7 @@ export class GameCanvasRenderer {
       this.drawDeadBody(ctx, body);
     }
 
-    // Draw Players (sorted by Y for clean 2.5D overlap)
+    // Draw Players (sorted by Y for clean 2.5D overlap) & spawn bootprints
     const sortedPlayers = [...state.players].sort((a, b) => a.y - b.y);
     for (const p of sortedPlayers) {
       if (p.inVentId !== null) continue;
@@ -268,6 +365,25 @@ export class GameCanvasRenderer {
       const py = p.id === localPlayer.id ? localPlayer.y : interp?.y ?? p.y;
       const facing = p.id === localPlayer.id ? localPlayer.facing : interp?.facing ?? p.facing;
       const distWalked = interp?.distWalked ?? 0;
+
+      if (p.alive) {
+        const prevBoot = this.playerBootDist.get(p.id) ?? distWalked;
+        if (distWalked - prevBoot >= 32) {
+          this.playerBootDist.set(p.id, distWalked);
+          const col = PLAYER_COLORS.find((c) => c.id === p.colorId);
+          const moveAng = Math.atan2(p.vy, p.vx || facing);
+          const stepSide = Math.floor(distWalked / 32) % 2 === 0 ? 1 : -1;
+          this.spawnBootprint(
+            px,
+            py,
+            Number.isFinite(moveAng) ? moveAng : 0,
+            col ? `${col.body}66` : 'rgba(148,163,184,0.35)',
+            stepSide
+          );
+        } else if (distWalked < prevBoot) {
+          this.playerBootDist.set(p.id, distWalked);
+        }
+      }
 
       this.drawCrewmate(ctx, p, px, py, facing, distWalked, localPlayer.role === 'IMPOSTOR', nowMs);
     }
@@ -289,7 +405,7 @@ export class GameCanvasRenderer {
 
     ctx.restore();
 
-    // Dynamic Raycasted Fog of War using single-pass evenodd fill (20x faster than offscreen composite!)
+    // Dynamic Raycasted Fog of War using single-pass evenodd fill
     if (localPlayer.alive && !cameraOverride && state.phase === 'PLAYING') {
       const lightsSabotaged = state.sabotage.active === 'LIGHTS';
       const isImp = localPlayer.role === 'IMPOSTOR';
@@ -298,7 +414,10 @@ export class GameCanvasRenderer {
       else if (lightsSabotaged) vision = 165;
 
       const doorSig = map.doors
-        .map((d) => ((state.doors[d.id] ?? 0) > nowMs ? '1' : '0'))
+        .map((d) => {
+          if ((state.doors[d.id] ?? 0) > nowMs) return 'L';
+          return isDoorOpen(d, state.doors, liveDoorPlayers, nowMs) ? 'O' : 'C';
+        })
         .join('');
 
       if (
@@ -308,8 +427,8 @@ export class GameCanvasRenderer {
         doorSig !== this.lastDoorSig ||
         this.cachedPoly.length === 0
       ) {
-        const solidRects = getAllSolidRects(map, state.doors, nowMs);
-        this.cachedPoly = computeVisibilityPolygon(localPlayer.x, localPlayer.y, vision, solidRects);
+        const occluders = getVisionOccludingRects(map, state.doors, liveDoorPlayers, nowMs);
+        this.cachedPoly = computeVisibilityPolygon(localPlayer.x, localPlayer.y, vision, occluders);
         this.lastVisX = localPlayer.x;
         this.lastVisY = localPlayer.y;
         this.lastVisR = vision;
@@ -361,48 +480,127 @@ export class GameCanvasRenderer {
   }
 
   private drawWall(ctx: CanvasRenderingContext2D, w: Rect, mapId: string): void {
-    ctx.fillStyle = 'rgba(0,0,0,0.45)';
-    ctx.fillRect(w.x + 4, w.y + 6, w.w, w.h);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+    ctx.fillRect(w.x + 5, w.y + 7, w.w, w.h);
 
-    ctx.fillStyle = mapId === 'cyber' ? '#1e1b4b' : mapId === 'subzero' ? '#1e3a5f' : '#1f2937';
+    ctx.fillStyle = mapId === 'cyber' ? '#17153b' : mapId === 'subzero' ? '#16314d' : '#1b2434';
     ctx.fillRect(w.x, w.y, w.w, w.h);
 
-    ctx.fillStyle = mapId === 'cyber' ? '#4338ca' : mapId === 'subzero' ? '#38bdf8' : '#475569';
-    ctx.fillRect(w.x, w.y, w.w, Math.min(8, w.h));
-    ctx.strokeStyle = mapId === 'cyber' ? '#818cf8' : '#64748b';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(w.x, w.y, w.w, w.h);
+    // Top bulkhead trim highlight
+    ctx.fillStyle = mapId === 'cyber' ? '#4f46e5' : mapId === 'subzero' ? '#38bdf8' : '#475569';
+    ctx.fillRect(w.x, w.y, w.w, Math.min(7, w.h));
+
+    // Metallic panel seams
+    ctx.strokeStyle = mapId === 'cyber' ? '#818cf8' : mapId === 'subzero' ? '#7dd3fc' : '#64748b';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(w.x + 0.5, w.y + 0.5, w.w - 1, w.h - 1);
+
+    ctx.fillStyle = 'rgba(255,255,255,0.16)';
+    if (w.w > w.h && w.w > 60) {
+      for (let rx = w.x + 24; rx < w.x + w.w - 16; rx += 48) {
+        ctx.fillRect(rx, w.y + w.h * 0.52, 3, 3);
+      }
+    } else if (w.h >= w.w && w.h > 60) {
+      for (let ry = w.y + 24; ry < w.y + w.h - 16; ry += 48) {
+        ctx.fillRect(w.x + w.w * 0.46, ry, 3, 3);
+      }
+    }
   }
 
   private drawDoor(
     ctx: CanvasRenderingContext2D,
-    rect: Rect,
+    door: MapDoor,
+    openProgress: number,
     isLocked: boolean,
     isLaser: boolean,
     nowMs: number
   ): void {
-    if (!isLocked) {
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.28)';
-      ctx.setLineDash([6, 6]);
-      ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
-      ctx.setLineDash([]);
-      return;
-    }
+    const { rect, orientation } = door;
+    const closedFrac = Math.max(0, Math.min(1, 1 - openProgress));
 
-    if (isLaser) {
-      const flicker = 0.75 + Math.sin(nowMs * 0.025) * 0.25;
-      ctx.fillStyle = `rgba(244, 63, 94, ${flicker * 0.85})`;
-      ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
-      ctx.strokeStyle = '#fda4af';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+    ctx.save();
+    // Recessed threshold floor plate
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+    ctx.strokeStyle = isLocked
+      ? 'rgba(244, 63, 94, 0.65)'
+      : openProgress > 0.6
+      ? 'rgba(16, 185, 129, 0.35)'
+      : 'rgba(56, 189, 248, 0.35)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+
+    // Side door jamb posts + status LEDs
+    const ledColor = isLocked
+      ? Math.floor(nowMs / 180) % 2 === 0
+        ? '#ef4444'
+        : '#7f1d1d'
+      : openProgress > 0.5
+      ? '#10b981'
+      : '#f59e0b';
+
+    if (orientation === 'H') {
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(rect.x - 4, rect.y - 2, 10, rect.h + 4);
+      ctx.fillRect(rect.x + rect.w - 6, rect.y - 2, 10, rect.h + 4);
+
+      if (closedFrac > 0.03) {
+        const leafW = (rect.w * 0.5) * closedFrac;
+        if (isLaser) {
+          const beamAlpha = isLocked ? 0.78 + Math.sin(nowMs * 0.03) * 0.2 : 0.62;
+          ctx.fillStyle = isLocked
+            ? `rgba(244, 63, 94, ${beamAlpha})`
+            : `rgba(56, 189, 248, ${beamAlpha})`;
+          ctx.fillRect(rect.x + 6, rect.y + 6, Math.max(0, leafW - 6), rect.h - 12);
+          ctx.fillRect(rect.x + rect.w - leafW, rect.y + 6, Math.max(0, leafW - 6), rect.h - 12);
+        } else {
+          ctx.fillStyle = isLocked ? '#3f1d28' : '#334155';
+          ctx.fillRect(rect.x, rect.y + 2, leafW, rect.h - 4);
+          ctx.fillRect(rect.x + rect.w - leafW, rect.y + 2, leafW, rect.h - 4);
+          ctx.strokeStyle = isLocked ? '#ef4444' : '#64748b';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(rect.x, rect.y + 2, leafW, rect.h - 4);
+          ctx.strokeRect(rect.x + rect.w - leafW, rect.y + 2, leafW, rect.h - 4);
+        }
+      }
+
+      ctx.fillStyle = ledColor;
+      ctx.beginPath();
+      ctx.arc(rect.x + 1, rect.y + rect.h * 0.5, 3.5, 0, Math.PI * 2);
+      ctx.arc(rect.x + rect.w - 1, rect.y + rect.h * 0.5, 3.5, 0, Math.PI * 2);
+      ctx.fill();
     } else {
       ctx.fillStyle = '#334155';
-      ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
-      ctx.strokeStyle = '#ef4444';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+      ctx.fillRect(rect.x - 2, rect.y - 4, rect.w + 4, 10);
+      ctx.fillRect(rect.x - 2, rect.y + rect.h - 6, rect.w + 4, 10);
+
+      if (closedFrac > 0.03) {
+        const leafH = (rect.h * 0.5) * closedFrac;
+        if (isLaser) {
+          const beamAlpha = isLocked ? 0.78 + Math.sin(nowMs * 0.03) * 0.2 : 0.62;
+          ctx.fillStyle = isLocked
+            ? `rgba(244, 63, 94, ${beamAlpha})`
+            : `rgba(56, 189, 248, ${beamAlpha})`;
+          ctx.fillRect(rect.x + 6, rect.y + 6, rect.w - 12, Math.max(0, leafH - 6));
+          ctx.fillRect(rect.x + 6, rect.y + rect.h - leafH, rect.w - 12, Math.max(0, leafH - 6));
+        } else {
+          ctx.fillStyle = isLocked ? '#3f1d28' : '#334155';
+          ctx.fillRect(rect.x + 2, rect.y, rect.w - 4, leafH);
+          ctx.fillRect(rect.x + 2, rect.y + rect.h - leafH, rect.w - 4, leafH);
+          ctx.strokeStyle = isLocked ? '#ef4444' : '#64748b';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(rect.x + 2, rect.y, rect.w - 4, leafH);
+          ctx.strokeRect(rect.x + 2, rect.y + rect.h - leafH, rect.w - 4, leafH);
+        }
+      }
+
+      ctx.fillStyle = ledColor;
+      ctx.beginPath();
+      ctx.arc(rect.x + rect.w * 0.5, rect.y + 1, 3.5, 0, Math.PI * 2);
+      ctx.arc(rect.x + rect.w * 0.5, rect.y + rect.h - 1, 3.5, 0, Math.PI * 2);
+      ctx.fill();
     }
+    ctx.restore();
   }
 
   private drawProp(ctx: CanvasRenderingContext2D, prop: GameMap['props'][number], nowMs: number): void {
@@ -414,6 +612,32 @@ export class GameCanvasRenderer {
       ctx.fill();
       ctx.strokeStyle = '#475569';
       ctx.lineWidth = 3;
+      ctx.stroke();
+    } else if (prop.kind === 'admin_table') {
+      ctx.fillStyle = '#0c1b23';
+      ctx.beginPath();
+      ctx.roundRect(prop.x, prop.y, prop.w, prop.h, 8);
+      ctx.fill();
+      ctx.strokeStyle = '#10b981';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Radar screen + sweeping arm
+      const cx = prop.x + prop.w * 0.5;
+      const cy = prop.y + prop.h * 0.5;
+      const r = Math.min(prop.w, prop.h) * 0.36;
+      ctx.strokeStyle = 'rgba(16, 185, 129, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+
+      const ang = (nowMs * 0.0025) % (Math.PI * 2);
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(ang) * r, cy + Math.sin(ang) * r);
       ctx.stroke();
     } else if (prop.kind === 'reactor_core') {
       const pulse = 0.7 + Math.sin(nowMs * 0.005) * 0.3;

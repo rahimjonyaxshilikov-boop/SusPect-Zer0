@@ -158,6 +158,22 @@ export function MeetingModal({ state, localPlayer, onSend }: MeetingModalProps) 
               </div>
             ))}
           </div>
+          <div className="mb-2 flex flex-wrap gap-1.5">
+            {['Where?', "I'm safe", 'Self-report?', 'Saw vent!', 'Skip vote'].map((phrase) => (
+              <button
+                key={phrase}
+                type="button"
+                disabled={!localPlayer.alive}
+                onClick={() => {
+                  soundEngine.playClick();
+                  onSend({ type: 'SEND_CHAT', text: phrase });
+                }}
+                className="rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-semibold text-slate-300 hover:border-sky-400 hover:text-white disabled:opacity-40 whitespace-nowrap shrink-0"
+              >
+                {phrase}
+              </button>
+            ))}
+          </div>
           <form onSubmit={handleSendChat} className="flex gap-2">
             <input
               type="text"

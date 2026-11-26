@@ -1,4 +1,4 @@
-import type { GameMap, Rect } from './maps';
+import type { GameMap, MapDoor, Rect } from './maps';
 import type {
   DeadBody,
   EjectionInfo,
@@ -23,6 +23,8 @@ export function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
 }
 
+export const DOOR_AUTO_OPEN_RANGE = 115;
+
 export function getAllSolidRects(
   map: GameMap,
   doors: Record<string, number>,
@@ -37,6 +39,43 @@ export function getAllSolidRects(
   for (const door of map.doors) {
     const lockedUntil = doors[door.id] ?? 0;
     if (lockedUntil > now) {
+      rects.push(door.rect);
+    }
+  }
+  return rects;
+}
+
+export function isDoorOpen(
+  door: MapDoor,
+  doors: Record<string, number>,
+  players: ReadonlyArray<Pick<PlayerState, 'x' | 'y' | 'alive' | 'inVentId'>>,
+  now: number
+): boolean {
+  if ((doors[door.id] ?? 0) > now) {
+    return false;
+  }
+  const cx = door.rect.x + door.rect.w * 0.5;
+  const cy = door.rect.y + door.rect.h * 0.5;
+  const r2 = DOOR_AUTO_OPEN_RANGE * DOOR_AUTO_OPEN_RANGE;
+  for (let i = 0; i < players.length; i++) {
+    const p = players[i];
+    if (!p.alive || p.inVentId !== null) continue;
+    if (distSq(p.x, p.y, cx, cy) <= r2) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getVisionOccludingRects(
+  map: GameMap,
+  doors: Record<string, number>,
+  players: ReadonlyArray<Pick<PlayerState, 'x' | 'y' | 'alive' | 'inVentId'>>,
+  now: number
+): Rect[] {
+  const rects: Rect[] = [...map.walls];
+  for (const door of map.doors) {
+    if (!isDoorOpen(door, doors, players, now)) {
       rects.push(door.rect);
     }
   }
@@ -394,4 +433,26 @@ export function getRoomNameAt(map: GameMap, x: number, y: number): string {
     }
   }
   return 'Corridor';
+}
+
+export function getRoomPlayerCounts(
+  map: GameMap,
+  players: ReadonlyArray<Pick<PlayerState, 'x' | 'y' | 'alive' | 'inVentId'>>
+): Array<{ roomId: string; roomName: string; accent: string; count: number }> {
+  return map.rooms.map((room) => {
+    let count = 0;
+    for (let i = 0; i < players.length; i++) {
+      const p = players[i];
+      if (!p.alive || p.inVentId !== null) continue;
+      if (p.x >= room.x && p.x <= room.x + room.w && p.y >= room.y && p.y <= room.y + room.h) {
+        count++;
+      }
+    }
+    return {
+      roomId: room.id,
+      roomName: room.name,
+      accent: room.accent,
+      count,
+    };
+  });
 }

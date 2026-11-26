@@ -18,7 +18,9 @@ export type TaskKind =
   | 'DOWNLOAD'
   | 'ASTEROIDS'
   | 'REACTOR_SIMON'
-  | 'FUEL';
+  | 'FUEL'
+  | 'BIO_SCAN'
+  | 'EJECT_TRASH';
 
 export interface PlayerColorOption {
   id: string;
