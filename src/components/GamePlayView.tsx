@@ -17,11 +17,14 @@ import { GameCanvasRenderer } from '../engine/renderer';
 import type { RemoteMotion } from '../hooks/useGameSocket';
 import { getMap } from '../shared/maps';
 import {
+  applyMovementPhysics,
+  applySoftPlayerSeparation,
   BASE_SPEED,
   canPlayerKill,
   distSq,
   findNearestReportableBody,
   getAllSolidRects,
+  getFloorStyleAt,
   getRoomNameAt,
   INTERACT_RANGE,
   PLAYER_RADIUS,
@@ -61,21 +64,30 @@ export function GamePlayView({
   const onSendRef = useRef(onSend);
   onSendRef.current = onSend;
 
-  // Local smooth predicted position
+  // Local smooth predicted position & velocity
   const localPosRef = useRef({
     x: localPlayer.x,
     y: localPlayer.y,
     facing: localPlayer.facing,
     distWalked: 0,
   });
+  const localVelRef = useRef({ vx: 0, vy: 0 });
+  const prevPhaseRef = useRef(state.phase);
+  const prevVentRef = useRef(localPlayer.inVentId);
 
-  // Sync local position when teleported / meeting starts / ejected
+  // Sync local position when teleported / meeting starts / ejected / vented
   useEffect(() => {
     const dx = localPlayer.x - localPosRef.current.x;
     const dy = localPlayer.y - localPosRef.current.y;
-    if (dx * dx + dy * dy > 180 * 180 || localPlayer.inVentId !== null) {
+    const phaseChanged = prevPhaseRef.current !== state.phase;
+    const ventChanged = prevVentRef.current !== localPlayer.inVentId;
+    prevPhaseRef.current = state.phase;
+    prevVentRef.current = localPlayer.inVentId;
+
+    if (phaseChanged || ventChanged || localPlayer.inVentId !== null || dx * dx + dy * dy > 320 * 320) {
       localPosRef.current.x = localPlayer.x;
       localPosRef.current.y = localPlayer.y;
+      localVelRef.current = { vx: 0, vy: 0 };
     }
   }, [localPlayer.x, localPlayer.y, localPlayer.inVentId, state.phase]);
 
@@ -246,7 +258,8 @@ export function GamePlayView({
         const nextMuted = !soundEngine.isMuted();
         soundEngine.setMuted(nextMuted);
         setMuted(nextMuted);
-      } else if (k === 'e') {
+      } else if (k === 'e' || k === ' ') {
+        if (k === ' ') e.preventDefault();
         handleUseAction();
       } else if (k === 'r') {
         handleReportAction();
@@ -310,6 +323,7 @@ export function GamePlayView({
     let contextTick = 0;
     let prevBodiesCount = stateRef.current.bodies.length;
     let prevSabotage = stateRef.current.sabotage.active;
+    let prevLockedDoors = new Set<string>();
 
     const loop = (now: number) => {
       const dt = Math.min(0.05, (now - lastTime) / 1000);
@@ -318,6 +332,7 @@ export function GamePlayView({
       const st = stateRef.current;
       const lp = localPlayerRef.current;
       const map = getMap(st.settings.mapId);
+      const nowEpoch = Date.now();
 
       // Detect newly fallen body or fresh sabotage for particles & trauma shake
       if (st.bodies.length > prevBodiesCount) {
@@ -334,9 +349,27 @@ export function GamePlayView({
       }
       prevSabotage = st.sabotage.active;
 
-      // Local Movement Prediction (when playing, not in vent, not viewing cams, not paused)
-      let vx = 0;
-      let vy = 0;
+      // Detect newly locked doors for spark bursts
+      const curLockedDoors = new Set<string>();
+      for (const door of map.doors) {
+        if ((st.doors[door.id] ?? 0) > nowEpoch) {
+          curLockedDoors.add(door.id);
+          if (!prevLockedDoors.has(door.id)) {
+            renderer.spawnBurst(
+              door.rect.x + door.rect.w * 0.5,
+              door.rect.y + door.rect.h * 0.5,
+              '#f43f5e',
+              12
+            );
+            renderer.triggerShake(0.3);
+          }
+        }
+      }
+      prevLockedDoors = curLockedDoors;
+
+      // Local Surface-Aware Momentum & Collision Physics
+      let vx = localVelRef.current.vx;
+      let vy = localVelRef.current.vy;
       if (st.phase === 'PLAYING' && lp.inVentId === null && camIndexRef.current === null) {
         const keys = keysPressedRef.current;
         let ix = joystickVecRef.current.dx;
@@ -347,22 +380,32 @@ export function GamePlayView({
         if (keys.has('a') || keys.has('arrowleft')) ix -= 1;
         if (keys.has('d') || keys.has('arrowright')) ix += 1;
 
-        const mag = Math.hypot(ix, iy);
-        if (mag > 0.08) {
-          const norm = mag > 1 ? 1 / mag : 1;
-          const speed = BASE_SPEED * st.settings.playerSpeed * (lp.alive ? 1 : 1.25);
-          vx = ix * norm * speed;
-          vy = iy * norm * speed;
+        const maxSpeed = BASE_SPEED * st.settings.playerSpeed * (lp.alive ? 1 : 1.25);
+        const floorStyle = lp.alive
+          ? getFloorStyleAt(map, localPosRef.current.x, localPosRef.current.y)
+          : 'metal';
+        const nextVel = applyMovementPhysics(vx, vy, ix, iy, maxSpeed, floorStyle, dt);
+        vx = nextVel.vx;
+        vy = nextVel.vy;
+        localVelRef.current.vx = vx;
+        localVelRef.current.vy = vy;
 
-          const nextX = localPosRef.current.x + vx * dt;
-          const nextY = localPosRef.current.y + vy * dt;
+        if (Math.abs(vx) > 1 || Math.abs(vy) > 1) {
+          let nextX = localPosRef.current.x + vx * dt;
+          let nextY = localPosRef.current.y + vy * dt;
+
+          if (lp.alive) {
+            const separated = applySoftPlayerSeparation(nextX, nextY, lp.id, st.players);
+            nextX = separated.x;
+            nextY = separated.y;
+          }
 
           const resolved = lp.alive
             ? resolveCircleRectCollision(
                 nextX,
                 nextY,
                 PLAYER_RADIUS,
-                getAllSolidRects(map, st.doors, Date.now())
+                getAllSolidRects(map, st.doors, nowEpoch)
               )
             : {
                 x: Math.max(80, Math.min(map.width - 80, nextX)),
@@ -376,25 +419,31 @@ export function GamePlayView({
           localPosRef.current.x = resolved.x;
           localPosRef.current.y = resolved.y;
           localPosRef.current.distWalked += movedDist;
-          if (Math.abs(vx) > 4) {
+          if (Math.abs(vx) > 6) {
             localPosRef.current.facing = vx >= 0 ? 1 : -1;
           }
 
           if (movedDist > 0.5 && lp.alive) {
             soundEngine.playFootstep();
-            if (Math.random() < 0.22) {
+            if (Math.random() < 0.25) {
               renderer.spawnParticle(
                 resolved.x,
                 resolved.y + 16,
-                -vx * 0.12,
-                -vy * 0.12,
-                0.35,
-                2.5,
-                'rgba(148, 163, 184, 0.35)'
+                -vx * 0.14,
+                -vy * 0.14,
+                0.38,
+                floorStyle === 'ice' || floorStyle === 'snow' ? 3.2 : 2.4,
+                floorStyle === 'ice' || floorStyle === 'snow'
+                  ? 'rgba(186, 230, 253, 0.55)'
+                  : 'rgba(148, 163, 184, 0.35)'
               );
             }
           }
         }
+      } else {
+        vx = 0;
+        vy = 0;
+        localVelRef.current = { vx: 0, vy: 0 };
       }
 
       // Send throttled position updates at 20 Hz
@@ -452,6 +501,41 @@ export function GamePlayView({
         facing: localPosRef.current.facing,
       };
 
+      // Live world-space interact prompt for immediate visual feedback
+      let interactHint: { x: number; y: number; label: string } | null = null;
+      if (st.phase === 'PLAYING' && lp.inVentId === null && !camObj) {
+        const px = localRenderPlayer.x;
+        const py = localRenderPlayer.y;
+        const nearSabLive =
+          st.sabotage.active && lp.alive
+            ? map.sabotageNodes.find(
+                (n) =>
+                  n.sabotage === st.sabotage.active &&
+                  !st.sabotage.fixedNodes.includes(n.id) &&
+                  distSq(px, py, n.x, n.y) <= 135 * 135
+              )
+            : null;
+        const nearTaskLive =
+          lp.role !== 'IMPOSTOR'
+            ? lp.tasks.find(
+                (t) => !t.completed && distSq(px, py, t.x, t.y) <= INTERACT_RANGE * INTERACT_RANGE
+              )
+            : null;
+        const nearTpLive = lp.alive
+          ? map.teleporters.find((tp) => distSq(px, py, tp.x, tp.y) <= 115 * 115)
+          : null;
+        if (nearSabLive) interactHint = { x: nearSabLive.x, y: nearSabLive.y, label: `Fix ${nearSabLive.label}` };
+        else if (nearTaskLive) interactHint = { x: nearTaskLive.x, y: nearTaskLive.y, label: nearTaskLive.title };
+        else if (nearTpLive) interactHint = { x: nearTpLive.x, y: nearTpLive.y, label: nearTpLive.label };
+        else if (lp.alive && st.sabotage.active !== 'COMMS' && distSq(px, py, map.securityTerminal.x, map.securityTerminal.y) <= 135 * 135) {
+          interactHint = { x: map.securityTerminal.x, y: map.securityTerminal.y, label: 'Security Cams' };
+        } else if (lp.alive && distSq(px, py, map.adminTable.x, map.adminTable.y) <= 135 * 135) {
+          interactHint = { x: map.adminTable.x, y: map.adminTable.y, label: 'Admin Radar' };
+        } else if (lp.alive && !lp.emergencyUsed && !st.sabotage.active && distSq(px, py, map.meetingButton.x, map.meetingButton.y) <= 145 * 145) {
+          interactHint = { x: map.meetingButton.x, y: map.meetingButton.y, label: 'Call Meeting' };
+        }
+      }
+
       renderer.updateParticles(
         dt,
         map,
@@ -468,8 +552,9 @@ export function GamePlayView({
         localRenderPlayer,
         interpPosRef.current,
         camObj,
-        Date.now(),
-        dt
+        nowEpoch,
+        dt,
+        interactHint
       );
 
       // Update UI context affordances at ~10Hz (avoids 60Hz React re-renders!)
@@ -490,28 +575,28 @@ export function GamePlayView({
                 (n) =>
                   n.sabotage === st.sabotage.active &&
                   !st.sabotage.fixedNodes.includes(n.id) &&
-                  distSq(px, py, n.x, n.y) <= 115 * 115
+                  distSq(px, py, n.x, n.y) <= 135 * 135
               ) || null
             : null;
 
         const nearBody = findNearestReportableBody(localRenderPlayer, st.bodies);
         const nearMeetingButton =
-          lp.alive && distSq(px, py, map.meetingButton.x, map.meetingButton.y) <= 110 * 110;
+          lp.alive && distSq(px, py, map.meetingButton.x, map.meetingButton.y) <= 145 * 145;
         const nearSecurity =
           lp.alive &&
           st.sabotage.active !== 'COMMS' &&
-          distSq(px, py, map.securityTerminal.x, map.securityTerminal.y) <= 105 * 105;
+          distSq(px, py, map.securityTerminal.x, map.securityTerminal.y) <= 135 * 135;
 
         const nearAdminTable =
-          lp.alive && distSq(px, py, map.adminTable.x, map.adminTable.y) <= 105 * 105;
+          lp.alive && distSq(px, py, map.adminTable.x, map.adminTable.y) <= 135 * 135;
 
         const nearVent =
           lp.alive && (lp.role === 'IMPOSTOR' || lp.role === 'ENGINEER')
-            ? map.vents.find((v) => distSq(px, py, v.x, v.y) <= 95 * 95) || null
+            ? map.vents.find((v) => distSq(px, py, v.x, v.y) <= 120 * 120) || null
             : null;
 
         const nearTeleporter = lp.alive
-          ? map.teleporters.find((tp) => distSq(px, py, tp.x, tp.y) <= 85 * 85) || null
+          ? map.teleporters.find((tp) => distSq(px, py, tp.x, tp.y) <= 115 * 115) || null
           : null;
 
         const killTarget =
@@ -610,10 +695,54 @@ export function GamePlayView({
     ? 'Meet'
     : 'Use';
 
+  const handleCanvasClick = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    const st = stateRef.current;
+    const lp = localPlayerRef.current;
+    if (!canvas || st.phase !== 'PLAYING' || camIndexRef.current !== null) return;
+
+    const rect = canvas.getBoundingClientRect();
+    const clickX = e.clientX - rect.left;
+    const clickY = e.clientY - rect.top;
+    const worldX = clickX - canvas.width * 0.5 + localPosRef.current.x;
+    const worldY = clickY - canvas.height * 0.5 + localPosRef.current.y;
+    const tapRadiusSq = 110 * 110;
+
+    if (contextStateRef.current.nearBodyId) {
+      const body = st.bodies.find((b) => b.id === contextStateRef.current.nearBodyId);
+      if (body && distSq(worldX, worldY, body.x, body.y) <= tapRadiusSq) {
+        handleReportAction();
+        return;
+      }
+    }
+
+    if (contextStateRef.current.nearVentId) {
+      const vent = getMap(st.settings.mapId).vents.find(
+        (v) => v.id === contextStateRef.current.nearVentId
+      );
+      if (vent && distSq(worldX, worldY, vent.x, vent.y) <= tapRadiusSq) {
+        handleVentAction();
+        return;
+      }
+    }
+
+    if (lp.inVentId) {
+      handleVentAction();
+      return;
+    }
+
+    handleUseAction();
+  }, [handleReportAction, handleUseAction, handleVentAction]);
+
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#05080f]">
-      {/* Live 60FPS Canvas */}
-      <canvas ref={canvasRef} data-testid="game-canvas" className="block h-full w-full" />
+      {/* Live 60FPS Canvas (supports direct tap-to-interact on nearby stations/buttons) */}
+      <canvas
+        ref={canvasRef}
+        data-testid="game-canvas"
+        onClick={handleCanvasClick}
+        className="block h-full w-full cursor-crosshair"
+      />
 
       {/* HUD Overlay Wrapper (pointer-events: none except controls) */}
       <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-3.5">

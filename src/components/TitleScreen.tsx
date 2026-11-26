@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { soundEngine } from '../audio/soundEngine';
 import { CrewmateAvatar } from './CrewmateAvatar';
+import type { TransportMode } from '../hooks/useGameSocket';
 import { PLAYER_COLORS } from '../shared/types';
 
 interface TitleScreenProps {
   initialRoomCode: string;
   connected: boolean;
+  transportMode: TransportMode;
   errorMsg: string | null;
   onClearError: () => void;
   onCreateRoom: (name: string, colorId: string) => void;
@@ -16,6 +18,7 @@ interface TitleScreenProps {
 export function TitleScreen({
   initialRoomCode,
   connected,
+  transportMode,
   errorMsg,
   onClearError,
   onCreateRoom,
@@ -170,7 +173,7 @@ export function TitleScreen({
             <span aria-hidden="true">·</span>
             <span>Dynamic Fog of War</span>
             <span aria-hidden="true">·</span>
-            <span>{connected ? 'Socket Live' : 'Connecting...'}</span>
+            <span>{!connected ? 'Connecting...' : transportMode === 'p2p' ? 'P2P Live' : 'Socket Live'}</span>
           </div>
 
           <button

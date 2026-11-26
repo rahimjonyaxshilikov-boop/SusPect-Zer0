@@ -244,7 +244,8 @@ export class GameCanvasRenderer {
     interpolatedPositions: Map<string, { x: number; y: number; facing: number; distWalked: number }>,
     cameraOverride: { x: number; y: number; label: string } | null,
     nowMs: number,
-    dt = 0.016
+    dt = 0.016,
+    interactHint: { x: number; y: number; label: string } | null = null
   ): void {
     this.ensureMapCache(map);
 
@@ -297,10 +298,12 @@ export class GameCanvasRenderer {
     this.drawMeetingButton(ctx, map.meetingButton.x, map.meetingButton.y, nowMs);
     this.drawSecurityTerminal(ctx, map.securityTerminal.x, map.securityTerminal.y, nowMs);
 
-    // Draw Tasks (highlighted for local player)
+    // Draw Tasks (highlighted for non-impostors; subtle fake markers for impostors)
     for (const task of localPlayer.tasks) {
       if (task.completed) continue;
-      this.drawTaskMarker(ctx, task.x, task.y, nowMs);
+      if (localPlayer.role !== 'IMPOSTOR') {
+        this.drawTaskMarker(ctx, task.x, task.y, nowMs);
+      }
     }
 
     // Draw Active Sabotage Fix Nodes
@@ -346,7 +349,7 @@ export class GameCanvasRenderer {
       const nextProgress = curProgress + (targetProgress - curProgress) * Math.min(1, dt * rate);
       this.doorOpenProgress.set(door.id, nextProgress);
 
-      this.drawDoor(ctx, door, nextProgress, isLocked, map.id === 'cyber', nowMs);
+      this.drawDoor(ctx, door, nextProgress, isLocked, lockedUntil, map.id === 'cyber', nowMs);
     }
 
     // Draw Dead Bodies
@@ -388,9 +391,14 @@ export class GameCanvasRenderer {
       this.drawCrewmate(ctx, p, px, py, facing, distWalked, localPlayer.role === 'IMPOSTOR', nowMs);
     }
 
-    // Draw Security Cameras
+    // Draw Security Cameras + scan cones
     for (const cam of map.cameras) {
       this.drawCamera(ctx, cam.x, cam.y, cam.lookAngle, nowMs);
+    }
+
+    // Draw Interactive Target Reticle & Floating World Prompt
+    if (interactHint && state.phase === 'PLAYING' && !cameraOverride) {
+      this.drawInteractPrompt(ctx, interactHint.x, interactHint.y, interactHint.label, nowMs);
     }
 
     // Draw Pooled Particles
@@ -447,6 +455,17 @@ export class GameCanvasRenderer {
         }
         ctx.closePath();
         ctx.fill('evenodd');
+
+        // Soft ambient rim along visibility boundary
+        ctx.beginPath();
+        ctx.moveTo(poly[0].x + camX, poly[0].y + camY);
+        for (let i = 1; i < poly.length; i++) {
+          ctx.lineTo(poly[i].x + camX, poly[i].y + camY);
+        }
+        ctx.closePath();
+        ctx.strokeStyle = lightsSabotaged && !isImp ? 'rgba(245, 158, 11, 0.16)' : 'rgba(56, 189, 248, 0.14)';
+        ctx.lineWidth = 4;
+        ctx.stroke();
         ctx.restore();
       }
     }
@@ -462,20 +481,87 @@ export class GameCanvasRenderer {
     ctx.save();
     if (room.floorStyle === 'snow') ctx.fillStyle = '#162c46';
     else if (room.floorStyle === 'ice') ctx.fillStyle = '#12314c';
-    else if (room.floorStyle === 'cyber') ctx.fillStyle = '#16112b';
-    else if (room.floorStyle === 'reactor') ctx.fillStyle = '#1d1522';
+    else if (room.floorStyle === 'cyber') ctx.fillStyle = '#151029';
+    else if (room.floorStyle === 'reactor') ctx.fillStyle = '#1c1422';
     else if (room.floorStyle === 'tile') ctx.fillStyle = '#172133';
-    else ctx.fillStyle = '#141c2b';
+    else ctx.fillStyle = '#131c2b';
     ctx.fillRect(room.x, room.y, room.w, room.h);
 
-    ctx.strokeStyle = `${room.accent}33`;
-    ctx.lineWidth = 2;
-    ctx.strokeRect(room.x + 2, room.y + 2, room.w - 4, room.h - 4);
+    ctx.beginPath();
+    ctx.rect(room.x, room.y, room.w, room.h);
+    ctx.clip();
 
-    ctx.fillStyle = `${room.accent}66`;
+    // Cached procedural surface graphics per room floorStyle
+    if (room.floorStyle === 'tile') {
+      const step = 48;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.025)';
+      for (let gx = room.x; gx < room.x + room.w; gx += step) {
+        for (let gy = room.y; gy < room.y + room.h; gy += step) {
+          if (((Math.floor(gx / step) + Math.floor(gy / step)) & 1) === 0) {
+            ctx.fillRect(gx, gy, step, step);
+          }
+        }
+      }
+    } else if (room.floorStyle === 'grid') {
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let gx = room.x; gx < room.x + room.w; gx += 32) {
+        ctx.moveTo(gx, room.y);
+        ctx.lineTo(gx, room.y + room.h);
+      }
+      for (let gy = room.y; gy < room.y + room.h; gy += 32) {
+        ctx.moveTo(room.x, gy);
+        ctx.lineTo(room.x + room.w, gy);
+      }
+      ctx.stroke();
+    } else if (room.floorStyle === 'cyber') {
+      ctx.strokeStyle = `${room.accent}24`;
+      ctx.lineWidth = 1.5;
+      for (let gy = room.y + 40; gy < room.y + room.h - 30; gy += 64) {
+        ctx.beginPath();
+        ctx.moveTo(room.x + 28, gy);
+        ctx.lineTo(room.x + room.w * 0.45, gy);
+        ctx.lineTo(room.x + room.w * 0.55, gy + 18);
+        ctx.lineTo(room.x + room.w - 28, gy + 18);
+        ctx.stroke();
+      }
+    } else if (room.floorStyle === 'ice' || room.floorStyle === 'snow') {
+      ctx.strokeStyle = 'rgba(186, 230, 253, 0.14)';
+      ctx.lineWidth = 1.5;
+      for (let gx = room.x + 30; gx < room.x + room.w - 30; gx += 95) {
+        ctx.beginPath();
+        ctx.moveTo(gx, room.y + 34);
+        ctx.lineTo(gx + 34, room.y + 68);
+        ctx.lineTo(gx + 18, room.y + 108);
+        ctx.stroke();
+      }
+    } else if (room.floorStyle === 'reactor') {
+      const rcx = room.x + room.w * 0.5;
+      const rcy = room.y + room.h * 0.5;
+      ctx.strokeStyle = `${room.accent}28`;
+      ctx.lineWidth = 2;
+      for (let rad = 70; rad < Math.max(room.w, room.h) * 0.55; rad += 56) {
+        ctx.beginPath();
+        ctx.arc(rcx, rcy, rad, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    } else {
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.06)';
+      ctx.lineWidth = 1;
+      for (let gx = room.x; gx < room.x + room.w; gx += 72) {
+        ctx.strokeRect(gx + 4, room.y + 4, 64, room.h - 8);
+      }
+    }
+
+    ctx.strokeStyle = `${room.accent}44`;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(room.x + 28, room.y + 28, room.w - 56, room.h - 56);
+
+    ctx.fillStyle = `${room.accent}88`;
     ctx.font = '700 16px "Chakra Petch", sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText(room.name.toUpperCase(), room.x + 16, room.y + 28);
+    ctx.fillText(room.name.toUpperCase(), room.x + 34, room.y + 50);
     ctx.restore();
   }
 
@@ -512,6 +598,7 @@ export class GameCanvasRenderer {
     door: MapDoor,
     openProgress: number,
     isLocked: boolean,
+    lockedUntil: number,
     isLaser: boolean,
     nowMs: number
   ): void {
@@ -600,18 +687,48 @@ export class GameCanvasRenderer {
       ctx.arc(rect.x + rect.w * 0.5, rect.y + rect.h - 1, 3.5, 0, Math.PI * 2);
       ctx.fill();
     }
+
+    if (isLocked) {
+      const secs = Math.max(1, Math.ceil((lockedUntil - nowMs) / 1000));
+      const dcx = rect.x + rect.w * 0.5;
+      const dcy = rect.y + rect.h * 0.5;
+      ctx.fillStyle = 'rgba(127, 29, 29, 0.92)';
+      ctx.beginPath();
+      ctx.roundRect(dcx - 30, dcy - 10, 60, 20, 6);
+      ctx.fill();
+      ctx.strokeStyle = '#fca5a5';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(`LOCK ${secs}s`, dcx, dcy + 3.5);
+    }
     ctx.restore();
   }
 
   private drawProp(ctx: CanvasRenderingContext2D, prop: GameMap['props'][number], nowMs: number): void {
     ctx.save();
+    // Contact shadow under every prop
+    if (prop.kind !== 'med_scanner') {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+      ctx.beginPath();
+      ctx.roundRect(prop.x + 4, prop.y + 6, prop.w, prop.h, prop.kind === 'table' ? 24 : 8);
+      ctx.fill();
+    }
+
     if (prop.kind === 'table') {
-      ctx.fillStyle = '#253248';
+      ctx.fillStyle = '#243146';
       ctx.beginPath();
       ctx.roundRect(prop.x, prop.y, prop.w, prop.h, 24);
       ctx.fill();
-      ctx.strokeStyle = '#475569';
+      ctx.strokeStyle = '#64748b';
       ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(prop.x + 12, prop.y + 12, prop.w - 24, prop.h - 24, 16);
       ctx.stroke();
     } else if (prop.kind === 'admin_table') {
       ctx.fillStyle = '#0c1b23';
@@ -622,17 +739,16 @@ export class GameCanvasRenderer {
       ctx.lineWidth = 2;
       ctx.stroke();
 
-      // Radar screen + sweeping arm
       const cx = prop.x + prop.w * 0.5;
       const cy = prop.y + prop.h * 0.5;
-      const r = Math.min(prop.w, prop.h) * 0.36;
+      const r = Math.min(prop.w, prop.h) * 0.38;
       ctx.strokeStyle = 'rgba(16, 185, 129, 0.45)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
       ctx.stroke();
 
-      const ang = (nowMs * 0.0025) % (Math.PI * 2);
+      const ang = (nowMs * 0.0028) % (Math.PI * 2);
       ctx.strokeStyle = '#34d399';
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -640,27 +756,83 @@ export class GameCanvasRenderer {
       ctx.lineTo(cx + Math.cos(ang) * r, cy + Math.sin(ang) * r);
       ctx.stroke();
     } else if (prop.kind === 'reactor_core') {
-      const pulse = 0.7 + Math.sin(nowMs * 0.005) * 0.3;
+      const rcx = prop.x + prop.w * 0.5;
+      const rcy = prop.y + prop.h * 0.5;
+      const pulse = 0.72 + Math.sin(nowMs * 0.005) * 0.28;
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+      ctx.beginPath();
+      ctx.arc(rcx, rcy, prop.w * 0.65, 0, Math.PI * 2);
+      ctx.fill();
+
       ctx.fillStyle = '#1e1b4b';
       ctx.beginPath();
-      ctx.arc(prop.x + prop.w / 2, prop.y + prop.h / 2, prop.w * 0.48, 0, Math.PI * 2);
+      ctx.arc(rcx, rcy, prop.w * 0.48, 0, Math.PI * 2);
       ctx.fill();
+      ctx.strokeStyle = '#818cf8';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      // Rotating turbine spokes
+      ctx.save();
+      ctx.translate(rcx, rcy);
+      ctx.rotate(nowMs * 0.0018);
+      ctx.strokeStyle = 'rgba(129, 140, 248, 0.55)';
+      ctx.lineWidth = 3;
+      for (let i = 0; i < 4; i++) {
+        ctx.rotate(Math.PI * 0.5);
+        ctx.beginPath();
+        ctx.moveTo(prop.w * 0.18, 0);
+        ctx.lineTo(prop.w * 0.44, 0);
+        ctx.stroke();
+      }
+      ctx.restore();
+
       ctx.fillStyle = `rgba(56, 189, 248, ${pulse})`;
       ctx.beginPath();
-      ctx.arc(prop.x + prop.w / 2, prop.y + prop.h / 2, prop.w * 0.26, 0, Math.PI * 2);
+      ctx.arc(rcx, rcy, prop.w * 0.25, 0, Math.PI * 2);
       ctx.fill();
     } else if (prop.kind === 'med_scanner') {
       ctx.fillStyle = '#0f2922';
-      ctx.fillRect(prop.x, prop.y, prop.w, prop.h);
-      const scanY = prop.y + ((nowMs * 0.04) % prop.h);
-      ctx.strokeStyle = '#34d399';
-      ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(prop.x + 4, scanY);
-      ctx.lineTo(prop.x + prop.w - 4, scanY);
+      ctx.roundRect(prop.x, prop.y, prop.w, prop.h, 10);
+      ctx.fill();
+      ctx.strokeStyle = '#10b981';
+      ctx.lineWidth = 2;
       ctx.stroke();
+      const scanY = prop.y + 4 + ((nowMs * 0.04) % (prop.h - 8));
+      ctx.strokeStyle = '#6ee7b7';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(prop.x + 6, scanY);
+      ctx.lineTo(prop.x + prop.w - 6, scanY);
+      ctx.stroke();
+    } else if (prop.kind === 'server_rack') {
+      ctx.fillStyle = '#161f30';
+      ctx.fillRect(prop.x, prop.y, prop.w, prop.h);
+      ctx.strokeStyle = '#475569';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(prop.x, prop.y, prop.w, prop.h);
+      for (let ry = prop.y + 12; ry < prop.y + prop.h - 10; ry += 16) {
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(prop.x + 8, ry, prop.w - 16, 9);
+        const blink = Math.floor(nowMs / 240 + ry) % 3 === 0;
+        ctx.fillStyle = blink ? '#22d3ee' : '#10b981';
+        ctx.fillRect(prop.x + 12, ry + 3, 4, 3);
+      }
+    } else if (prop.kind === 'cryo_pod') {
+      ctx.fillStyle = '#13283d';
+      ctx.beginPath();
+      ctx.roundRect(prop.x, prop.y, prop.w, prop.h, 16);
+      ctx.fill();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(125, 211, 252, 0.25)';
+      ctx.beginPath();
+      ctx.roundRect(prop.x + 10, prop.y + 12, prop.w - 20, prop.h - 24, 10);
+      ctx.fill();
     } else if (prop.kind === 'ice_crystal') {
-      ctx.fillStyle = '#38bdf8aa';
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.72)';
       ctx.beginPath();
       ctx.moveTo(prop.x + prop.w * 0.5, prop.y);
       ctx.lineTo(prop.x + prop.w, prop.y + prop.h * 0.65);
@@ -668,12 +840,30 @@ export class GameCanvasRenderer {
       ctx.lineTo(prop.x, prop.y + prop.h * 0.45);
       ctx.closePath();
       ctx.fill();
-    } else {
+      ctx.strokeStyle = '#bae6fd';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    } else if (prop.kind === 'crate') {
       ctx.fillStyle = '#293548';
       ctx.fillRect(prop.x, prop.y, prop.w, prop.h);
-      ctx.strokeStyle = '#475569';
+      ctx.strokeStyle = '#64748b';
       ctx.lineWidth = 2;
       ctx.strokeRect(prop.x, prop.y, prop.w, prop.h);
+      ctx.beginPath();
+      ctx.moveTo(prop.x + 6, prop.y + 6);
+      ctx.lineTo(prop.x + prop.w - 6, prop.y + prop.h - 6);
+      ctx.moveTo(prop.x + prop.w - 6, prop.y + 6);
+      ctx.lineTo(prop.x + 6, prop.y + prop.h - 6);
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = '#1f2c40';
+      ctx.beginPath();
+      ctx.roundRect(prop.x, prop.y, prop.w, prop.h, 6);
+      ctx.fill();
+      ctx.strokeStyle = '#475569';
+      ctx.lineWidth = 2;
+      ctx.stroke();
     }
     ctx.restore();
   }
@@ -749,15 +939,59 @@ export class GameCanvasRenderer {
   }
 
   private drawCamera(ctx: CanvasRenderingContext2D, x: number, y: number, angle: number, nowMs: number): void {
+    const sweepAngle = angle + Math.sin(nowMs * 0.0012) * 0.38;
     ctx.save();
     ctx.translate(x, y);
-    ctx.rotate(angle + Math.sin(nowMs * 0.0012) * 0.35);
+    ctx.rotate(sweepAngle);
+
+    // Translucent CCTV scan cone on floor
+    ctx.fillStyle = 'rgba(239, 68, 68, 0.08)';
+    ctx.beginPath();
+    ctx.moveTo(6, 0);
+    ctx.arc(6, 0, 145, -0.34, 0.34);
+    ctx.closePath();
+    ctx.fill();
+
     ctx.fillStyle = '#334155';
     ctx.fillRect(-10, -7, 20, 14);
     ctx.fillStyle = Math.floor(nowMs / 600) % 2 === 0 ? '#ef4444' : '#7f1d1d';
     ctx.beginPath();
     ctx.arc(6, 0, 3, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
+  }
+
+  private drawInteractPrompt(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    label: string,
+    nowMs: number
+  ): void {
+    const bob = Math.sin(nowMs * 0.008) * 3;
+    const ringR = 26 + Math.sin(nowMs * 0.008) * 4;
+    ctx.save();
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(x, y, ringR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    const text = `[E] ${label}`;
+    ctx.font = '700 11px "Chakra Petch", sans-serif';
+    const w = Math.max(66, ctx.measureText(text).width + 18);
+    const py = y - 42 + bob;
+    ctx.fillStyle = 'rgba(8, 16, 30, 0.92)';
+    ctx.beginPath();
+    ctx.roundRect(x - w * 0.5, py - 12, w, 22, 6);
+    ctx.fill();
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = '#e0f2fe';
+    ctx.textAlign = 'center';
+    ctx.fillText(text, x, py + 3);
     ctx.restore();
   }
 
@@ -824,8 +1058,9 @@ export class GameCanvasRenderer {
   ): void {
     const color = PLAYER_COLORS.find((c) => c.id === player.colorId) || PLAYER_COLORS[0];
     const isMoving = Math.abs(player.vx) > 5 || Math.abs(player.vy) > 5;
-    const walkBob = isMoving ? Math.abs(Math.sin(distWalked * 0.09)) * 4 : 0;
+    const walkBob = isMoving ? Math.abs(Math.sin(distWalked * 0.09)) * 4.5 : Math.sin(nowMs * 0.004) * 1.1;
     const legSwing = isMoving ? Math.sin(distWalked * 0.09) * 5 : 0;
+    const velocityLean = Math.max(-0.12, Math.min(0.12, player.vx / 1400));
 
     ctx.save();
     ctx.translate(x, y);
@@ -840,6 +1075,7 @@ export class GameCanvasRenderer {
 
     ctx.save();
     ctx.translate(0, -walkBob);
+    ctx.rotate(velocityLean);
     ctx.scale(facing >= 0 ? 1 : -1, 1);
 
     ctx.fillStyle = color.shade;

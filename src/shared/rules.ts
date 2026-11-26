@@ -8,10 +8,10 @@ import type {
 } from './types';
 
 export const PLAYER_RADIUS = 18;
-export const BASE_SPEED = 240; // px per second
-export const KILL_RANGE = 115;
-export const INTERACT_RANGE = 95;
-export const REPORT_RANGE = 140;
+export const BASE_SPEED = 245; // px per second
+export const KILL_RANGE = 120;
+export const INTERACT_RANGE = 130;
+export const REPORT_RANGE = 145;
 
 export function distSq(ax: number, ay: number, bx: number, by: number): number {
   const dx = ax - bx;
@@ -424,6 +424,78 @@ export function checkWinCondition(
   }
 
   return null;
+}
+
+export function getFloorStyleAt(
+  map: GameMap,
+  x: number,
+  y: number
+): GameMap['rooms'][number]['floorStyle'] {
+  for (let i = 0; i < map.rooms.length; i++) {
+    const r = map.rooms[i];
+    if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) {
+      return r.floorStyle;
+    }
+  }
+  return 'metal';
+}
+
+export function applyMovementPhysics(
+  vx: number,
+  vy: number,
+  ix: number,
+  iy: number,
+  maxSpeed: number,
+  floorStyle: GameMap['rooms'][number]['floorStyle'],
+  dt: number
+): { vx: number; vy: number } {
+  const isIce = floorStyle === 'ice';
+  const isSnow = floorStyle === 'snow';
+  const accel = isIce ? 6.2 : isSnow ? 10.5 : 18.0;
+  const friction = isIce ? 3.2 : isSnow ? 8.5 : 16.0;
+
+  const mag = Math.hypot(ix, iy);
+  if (mag > 0.06) {
+    const norm = mag > 1 ? 1 / mag : 1;
+    const targetVx = ix * norm * maxSpeed;
+    const targetVy = iy * norm * maxSpeed;
+    const blend = Math.min(1, accel * dt);
+    return {
+      vx: vx + (targetVx - vx) * blend,
+      vy: vy + (targetVy - vy) * blend,
+    };
+  }
+
+  const damp = Math.max(0, 1 - friction * dt);
+  const nextVx = Math.abs(vx * damp) < 3 ? 0 : vx * damp;
+  const nextVy = Math.abs(vy * damp) < 3 ? 0 : vy * damp;
+  return { vx: nextVx, vy: nextVy };
+}
+
+export function applySoftPlayerSeparation(
+  x: number,
+  y: number,
+  localId: string,
+  players: ReadonlyArray<Pick<PlayerState, 'id' | 'x' | 'y' | 'alive' | 'inVentId'>>,
+  minDist = PLAYER_RADIUS * 1.85
+): { x: number; y: number } {
+  let ox = x;
+  let oy = y;
+  const minD2 = minDist * minDist;
+  for (let i = 0; i < players.length; i++) {
+    const other = players[i];
+    if (other.id === localId || !other.alive || other.inVentId !== null) continue;
+    const dx = ox - other.x;
+    const dy = oy - other.y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 > 0.001 && d2 < minD2) {
+      const d = Math.sqrt(d2);
+      const push = (minDist - d) * 0.35;
+      ox += (dx / d) * push;
+      oy += (dy / d) * push;
+    }
+  }
+  return { x: ox, y: oy };
 }
 
 export function getRoomNameAt(map: GameMap, x: number, y: number): string {

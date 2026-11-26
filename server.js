@@ -90,7 +90,7 @@ function buildMap1Skeld() {
   encloseRoom(byId.cafeteria, [
     { side: "W", offset: 140, size: 140, doorId: "sk_caf_w", doorLabel: "Cafeteria West" },
     { side: "E", offset: 140, size: 140, doorId: "sk_caf_e", doorLabel: "Cafeteria East" },
-    { side: "S", offset: 170, size: 140, doorId: "sk_caf_s", doorLabel: "Cafeteria South" }
+    { side: "S", offset: 160, size: 160, doorId: "sk_caf_s", doorLabel: "Cafeteria South" }
   ], walls, doors);
   encloseRoom(byId.upper_engine, [
     { side: "E", offset: 90, size: 140, doorId: "sk_ueng_e", doorLabel: "Upper Engine" },
@@ -155,10 +155,10 @@ function buildMap1Skeld() {
     tasks: [
       { id: "t_sk_wiring1", kind: "WIRING", title: "Fix Wiring", roomName: "Electrical", x: 870, y: 1080 },
       { id: "t_sk_wiring2", kind: "WIRING", title: "Fix Wiring", roomName: "Storage", x: 1210, y: 1280 },
-      { id: "t_sk_card", kind: "SWIPE_CARD", title: "Swipe Admin Card", roomName: "Admin", x: 1580, y: 810 },
+      { id: "t_sk_card", kind: "SWIPE_CARD", title: "Swipe Admin Card", roomName: "Admin", x: 1580, y: 795 },
       { id: "t_sk_download", kind: "DOWNLOAD", title: "Download Data", roomName: "Communications", x: 1535, y: 1270 },
       { id: "t_sk_asteroids", kind: "ASTEROIDS", title: "Clear Asteroids", roomName: "Weapons", x: 1800, y: 340 },
-      { id: "t_sk_reactor", kind: "REACTOR_SIMON", title: "Start Reactor", roomName: "Reactor", x: 245, y: 800 },
+      { id: "t_sk_reactor", kind: "REACTOR_SIMON", title: "Start Reactor", roomName: "Reactor", x: 325, y: 800 },
       { id: "t_sk_fuel1", kind: "FUEL", title: "Fuel Upper Engine", roomName: "Upper Engine", x: 350, y: 330 },
       { id: "t_sk_fuel2", kind: "FUEL", title: "Fuel Lower Engine", roomName: "Lower Engine", x: 350, y: 1270 },
       { id: "t_sk_medscan", kind: "BIO_SCAN", title: "Submit Bio-Scan", roomName: "MedBay", x: 805, y: 490 },
@@ -430,9 +430,9 @@ function getMap(mapId) {
 
 // src/shared/rules.ts
 var PLAYER_RADIUS = 18;
-var BASE_SPEED = 240;
-var KILL_RANGE = 115;
-var REPORT_RANGE = 140;
+var BASE_SPEED = 245;
+var KILL_RANGE = 120;
+var REPORT_RANGE = 145;
 function distSq(ax, ay, bx, by) {
   const dx = ax - bx;
   const dy = ay - by;
@@ -667,7 +667,8 @@ var DEFAULT_SETTINGS = {
   enableScientist: true
 };
 
-// src/server/gameRoomManager.ts
+// src/shared/gameRoomManager.ts
+var SOCKET_OPEN = 1;
 var BOT_NAMES = ["Nova", "Vex", "Kael", "Lyra", "Orion", "Zed", "Echo", "Flux", "Aria", "Jax"];
 var BOT_HATS = ["none", "visor_cap", "antenna", "beanie", "goggles", "horns"];
 var BOT_SKINS = ["standard", "tactical", "lab_coat", "cyber_suit", "arctic"];
@@ -693,9 +694,11 @@ var GameRoomManager = class {
   }
   destroy() {
     clearInterval(this.tickInterval);
+    this.rooms.clear();
+    this.socketToPlayer.clear();
   }
   send(ws, msg) {
-    if (ws.readyState === ws.OPEN) {
+    if (ws.readyState === SOCKET_OPEN) {
       ws.send(JSON.stringify(msg));
     }
   }
@@ -703,7 +706,7 @@ var GameRoomManager = class {
     const payload = JSON.stringify(msg);
     for (const [pid, ws] of room.sockets.entries()) {
       if (pid === excludePlayerId) continue;
-      if (ws.readyState === ws.OPEN) {
+      if (ws.readyState === SOCKET_OPEN) {
         ws.send(payload);
       }
     }
@@ -908,7 +911,7 @@ var GameRoomManager = class {
         if (room.phase !== "PLAYING" || !player.alive || player.emergencyUsed) return;
         if (room.sabotage.active !== null) return;
         const map = getMap(room.settings.mapId);
-        if (distSq(player.x, player.y, map.meetingButton.x, map.meetingButton.y) > 150 * 150) return;
+        if (distSq(player.x, player.y, map.meetingButton.x, map.meetingButton.y) > 175 * 175) return;
         player.emergencyUsed = true;
         this.startMeeting(room, player, "EMERGENCY", null);
         break;
@@ -947,7 +950,7 @@ var GameRoomManager = class {
         if (player.role !== "IMPOSTOR" && player.role !== "ENGINEER") return;
         const map = getMap(room.settings.mapId);
         const vent = map.vents.find((v) => v.id === msg.ventId);
-        if (!vent || distSq(player.x, player.y, vent.x, vent.y) > 120 * 120) return;
+        if (!vent || distSq(player.x, player.y, vent.x, vent.y) > 145 * 145) return;
         player.inVentId = vent.id;
         player.x = vent.x;
         player.y = vent.y;
@@ -979,7 +982,7 @@ var GameRoomManager = class {
         if (room.phase !== "PLAYING" || !player.alive) return;
         const map = getMap(room.settings.mapId);
         const pad = map.teleporters.find((t) => t.id === msg.teleporterId);
-        if (!pad || distSq(player.x, player.y, pad.x, pad.y) > 110 * 110) return;
+        if (!pad || distSq(player.x, player.y, pad.x, pad.y) > 135 * 135) return;
         const dest = map.teleporters.find((t) => t.id === pad.targetId);
         if (!dest) return;
         player.x = dest.x;
@@ -1007,7 +1010,7 @@ var GameRoomManager = class {
         const map = getMap(room.settings.mapId);
         const node = map.sabotageNodes.find((n) => n.id === msg.nodeId);
         if (!node || node.sabotage !== room.sabotage.active) return;
-        if (distSq(player.x, player.y, node.x, node.y) > 130 * 130) return;
+        if (distSq(player.x, player.y, node.x, node.y) > 160 * 160) return;
         if (!room.sabotage.fixedNodes.includes(node.id)) {
           room.sabotage.fixedNodes.push(node.id);
         }

@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyMovementPhysics,
+  applySoftPlayerSeparation,
   assignRoles,
   calculateTaskProgress,
   canPlayerKill,
   checkWinCondition,
   computeVisibilityPolygon,
+  getFloorStyleAt,
   getRoomPlayerCounts,
   getVisionOccludingRects,
   isDoorOpen,
@@ -48,6 +51,17 @@ test('resolveCircleRectCollision slides circle outside solid wall', () => {
   const resolved = resolveCircleRectCollision(192, 150, 18, [wall]);
   assert.ok(resolved.x <= 200 - 18 + 0.01, `Expected x <= 182, got ${resolved.x}`);
   assert.equal(resolved.y, 150);
+});
+
+test('applyMovementPhysics retains higher momentum on ice than metal', () => {
+  const ice = applyMovementPhysics(200, 0, 0, 0, 245, 'ice', 0.05);
+  const metal = applyMovementPhysics(200, 0, 0, 0, 245, 'metal', 0.05);
+  assert.ok(ice.vx > metal.vx, `Expected ice glide (${ice.vx}) > metal friction (${metal.vx})`);
+
+  const pushed = applySoftPlayerSeparation(100, 100, 'p1', [
+    makePlayer({ id: 'p2', x: 112, y: 100, alive: true }),
+  ]);
+  assert.ok(pushed.x < 100, 'Expected soft separation to nudge overlapping players apart');
 });
 
 test('computeVisibilityPolygon casts rays and clips on nearby wall', () => {
@@ -160,23 +174,29 @@ test('Doors auto-open for nearby alive players and occlude vision when closed or
   assert.ok(occludingOpen.length < occludingClosed.length);
 });
 
-test('getRoomPlayerCounts counts alive visible players inside each room', () => {
-  const map = MAPS.skeld;
-  const caf = map.rooms.find((r) => r.id === 'cafeteria')!;
+test('getRoomPlayerCounts and getFloorStyleAt resolve rooms accurately', () => {
+  const map = MAPS.subzero;
+  const tunnel = map.rooms.find((r) => r.id === 'ice_tunnel')!;
+  assert.equal(getFloorStyleAt(map, tunnel.x + 80, tunnel.y + 80), 'ice');
+
   const players = [
-    makePlayer({ id: 'p1', x: caf.x + 80, y: caf.y + 80, alive: true }),
-    makePlayer({ id: 'p2', x: caf.x + 120, y: caf.y + 120, alive: false }),
-    makePlayer({ id: 'p3', x: caf.x + 140, y: caf.y + 140, alive: true, inVentId: 'v_sk_caf' }),
+    makePlayer({ id: 'p1', x: tunnel.x + 80, y: tunnel.y + 80, alive: true }),
+    makePlayer({ id: 'p2', x: tunnel.x + 120, y: tunnel.y + 120, alive: false }),
+    makePlayer({ id: 'p3', x: tunnel.x + 140, y: tunnel.y + 140, alive: true, inVentId: 'v_sz_tunnel_w' }),
   ];
   const counts = getRoomPlayerCounts(map, players);
-  const cafEntry = counts.find((c) => c.roomId === 'cafeteria');
-  assert.equal(cafEntry?.count, 1);
+  const entry = counts.find((c) => c.roomId === 'ice_tunnel');
+  assert.equal(entry?.count, 1);
 });
 
-test('All 3 maps have clear spawns, interactive points, tasks, vents, and sabotage nodes with zero wall overlaps', () => {
+test('All 3 maps have clear spawns, tasks, vents, and sabotage nodes with zero wall or prop overlap', () => {
   for (const map of Object.values(MAPS)) {
     assert.ok(map.doors.length >= 7, `${map.id} should have enclosed doorway doors`);
     assert.ok(map.rooms.every((r) => r.w >= 160 && r.h >= 160), `${map.id} rooms must be navigable`);
+
+    const solidProps = map.props
+      .filter((p) => p.solid)
+      .map((p) => ({ x: p.x, y: p.y, w: p.w, h: p.h }));
 
     const wallCheck = (label: string, pt: { x: number; y: number }, r = 18) => {
       const resolved = resolveCircleRectCollision(pt.x, pt.y, r, map.walls);
@@ -184,23 +204,35 @@ test('All 3 maps have clear spawns, interactive points, tasks, vents, and sabota
       assert.equal(resolved.y, pt.y, `${map.id} ${label} Y (${pt.y}) overlaps a wall (pushed to ${resolved.y})`);
     };
 
+    const propCheck = (label: string, pt: { x: number; y: number }, r = 16) => {
+      const resolved = resolveCircleRectCollision(pt.x, pt.y, r, solidProps);
+      assert.equal(resolved.x, pt.x, `${map.id} ${label} X (${pt.x}) overlaps a solid prop`);
+      assert.equal(resolved.y, pt.y, `${map.id} ${label} Y (${pt.y}) overlaps a solid prop`);
+    };
+
     wallCheck('spawnCenter', map.spawnCenter, 18);
+    propCheck('spawnCenter', map.spawnCenter, 18);
     wallCheck('meetingButton', map.meetingButton, 18);
     wallCheck('securityTerminal', map.securityTerminal, 18);
     wallCheck('adminTable', map.adminTable, 18);
 
     for (const task of map.tasks) {
       wallCheck(`task:${task.id}`, task, 18);
+      propCheck(`task:${task.id}`, task, 16);
     }
     for (const vent of map.vents) {
       wallCheck(`vent:${vent.id}`, vent, 18);
+      propCheck(`vent:${vent.id}`, vent, 16);
     }
     for (const tp of map.teleporters) {
       wallCheck(`teleporter:${tp.id}`, tp, 18);
+      propCheck(`teleporter:${tp.id}`, tp, 16);
     }
     for (const node of map.sabotageNodes) {
       wallCheck(`sabotage:${node.id}`, node, 18);
+      propCheck(`sabotage:${node.id}`, node, 16);
     }
   }
 });
+
 

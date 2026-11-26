@@ -24,7 +24,7 @@ declare global {
 }
 
 export default function App() {
-  const { connected, playerId, roomState, errorMsg, clearError, send, remoteMotionRef } =
+  const { connected, transportMode, playerId, roomState, errorMsg, clearError, send, remoteMotionRef } =
     useGameSocket();
   const autostartTriggered = useRef(false);
 
@@ -87,6 +87,7 @@ export default function App() {
         <TitleScreen
           initialRoomCode={urlParams.roomParam}
           connected={connected}
+          transportMode={transportMode}
           errorMsg={errorMsg}
           onClearError={clearError}
           onCreateRoom={(name, colorId) =>

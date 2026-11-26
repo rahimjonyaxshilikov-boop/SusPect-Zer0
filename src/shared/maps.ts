@@ -221,7 +221,7 @@ function buildMap1Skeld(): GameMap {
   encloseRoom(byId.cafeteria, [
     { side: 'W', offset: 140, size: 140, doorId: 'sk_caf_w', doorLabel: 'Cafeteria West' },
     { side: 'E', offset: 140, size: 140, doorId: 'sk_caf_e', doorLabel: 'Cafeteria East' },
-    { side: 'S', offset: 170, size: 140, doorId: 'sk_caf_s', doorLabel: 'Cafeteria South' },
+    { side: 'S', offset: 160, size: 160, doorId: 'sk_caf_s', doorLabel: 'Cafeteria South' },
   ], walls, doors);
 
   encloseRoom(byId.upper_engine, [
@@ -300,10 +300,10 @@ function buildMap1Skeld(): GameMap {
     tasks: [
       { id: 't_sk_wiring1', kind: 'WIRING', title: 'Fix Wiring', roomName: 'Electrical', x: 870, y: 1080 },
       { id: 't_sk_wiring2', kind: 'WIRING', title: 'Fix Wiring', roomName: 'Storage', x: 1210, y: 1280 },
-      { id: 't_sk_card', kind: 'SWIPE_CARD', title: 'Swipe Admin Card', roomName: 'Admin', x: 1580, y: 810 },
+      { id: 't_sk_card', kind: 'SWIPE_CARD', title: 'Swipe Admin Card', roomName: 'Admin', x: 1580, y: 795 },
       { id: 't_sk_download', kind: 'DOWNLOAD', title: 'Download Data', roomName: 'Communications', x: 1535, y: 1270 },
       { id: 't_sk_asteroids', kind: 'ASTEROIDS', title: 'Clear Asteroids', roomName: 'Weapons', x: 1800, y: 340 },
-      { id: 't_sk_reactor', kind: 'REACTOR_SIMON', title: 'Start Reactor', roomName: 'Reactor', x: 245, y: 800 },
+      { id: 't_sk_reactor', kind: 'REACTOR_SIMON', title: 'Start Reactor', roomName: 'Reactor', x: 325, y: 800 },
       { id: 't_sk_fuel1', kind: 'FUEL', title: 'Fuel Upper Engine', roomName: 'Upper Engine', x: 350, y: 330 },
       { id: 't_sk_fuel2', kind: 'FUEL', title: 'Fuel Lower Engine', roomName: 'Lower Engine', x: 350, y: 1270 },
       { id: 't_sk_medscan', kind: 'BIO_SCAN', title: 'Submit Bio-Scan', roomName: 'MedBay', x: 805, y: 490 },
