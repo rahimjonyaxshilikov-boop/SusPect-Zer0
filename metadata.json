@@ -1,0 +1,6 @@
+{
+  "name": "Suspect Zero",
+  "description": "Zero-lag multiplayer social deduction game with 3 sci-fi maps, raycasted fog of war, advanced roles, and Telegram Mini App landscape controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
